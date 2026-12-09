@@ -1535,6 +1535,9 @@
       if (ruta === '/api/importar-planilla' && c.aplicar) {
         return { accion: 'Importación de planilla', detalle: (res) => `${c.periodo ? nombreMesTxt(periodo(c.periodo)) : ''} · ${[res.nuevas ? `${res.nuevas} nuevas` : '', res.cambian ? `${res.cambian} con importe cambiado` : '', res.colaboradores ? `${res.colaboradores} colaboradores nuevos` : ''].filter(Boolean).join(', ') || 'sin cambios'}` };
       }
+      if (ruta === '/api/importar-descuentos' && c.aplicar) {
+        return { accion: 'Importación de descuentos', detalle: (res) => `${c.periodo ? nombreMesTxt(periodo(c.periodo)) : ''} · ${[res.nuevos ? `${res.nuevos} ${res.nuevos === 1 ? 'descuento nuevo' : 'descuentos nuevos'}` : '', res.corrigen ? `${res.corrigen} ${res.corrigen === 1 ? 'corregido' : 'corregidos'}` : '', res.retencionesNuevas ? `${res.retencionesNuevas} ${res.retencionesNuevas === 1 ? 'retención nueva' : 'retenciones nuevas'}` : ''].filter(Boolean).join(', ') || 'sin cambios'}${(res.filas || []).filter((f) => f.estado === 'nuevo' || f.estado === 'corrige').map((f) => ` | ${f.nombre} · ${f.entidad} · ${f.tipo} · ${pesosTxt(f.importe)}${f.estado === 'corrige' ? ` (antes ${pesosTxt(f.corrige)})` : ''}`).join('')}` };
+      }
       if (ruta === '/api/pagos') {
         return { accion: 'Pago registrado', detalle: (res, e) => { const p = e.pagos.find((x) => x.id === res.id); return `${nombreEnt(p.entidad_id)} · ${nombreMesTxt(p.mes)} · ${pesosTxt(p.importe)} · transferencia ${p.transferencia} · ${fechaTxt(p.fecha_pago)}${(() => { const k = comprobantesDe(p).length; return k ? ` · con ${k === 1 ? 'comprobante' : `${k} comprobantes`}` : ''; })()}`; } };
       }
@@ -2040,6 +2043,150 @@
     if (!previa.nuevas && !previa.cambian) throw new ErrorValidacion('No hay nada nuevo para cargar: todo lo de la planilla ya está en el sistema.');
     return modificar((e) => plan(e));
   }
+
+  // ── Importar descuentos desde un Excel (control de recibos) ──
+  // Cada fila: cédula, entidad (o "Judicial"), cuál retención si tiene varias, tipo (1Q, 2Q, Egresos…), importe y empresa.
+  // Si la fila trae "Dice hoy el sistema", es una corrección: se cambia el importe de ese descuento (no se duplica).
+  // Si el mismo descuento ya estaba cargado, se saltea. Si la persona no tiene retención y la fila trae una regla con %,
+  // se crea la retención (solo perfiles Admin y Retenciones).
+  function leerTipoDescuento(t) {
+    const s = normalizar(t).replace(/[ª°º.]/g, '').trim();
+    if (/^(1q|1|1 ?quincena|primera( quincena)?)$/.test(s)) return '1Q';
+    if (/^(2q|2|2 ?quincena|segunda( quincena)?|mensual|2 ?quincena \/ mensual)$/.test(s)) return '2Q';
+    if (/^egresos?$/.test(s)) return 'Egresos';
+    if (/^ajustes?( \/ otra)?$/.test(s)) return 'Ajustes';
+    if (/^licencias?$/.test(s)) return 'Licencias';
+    throw new ErrorValidacion(t ? `el tipo "${t}" no es válido (1Q, 2Q, Egresos, Ajustes o Licencias)` : 'falta el tipo (1Q, 2Q, Egresos…)');
+  }
+  function leerPesos(v, campo) {
+    if (v == null || v === '') return null;
+    let n = v;
+    if (typeof v !== 'number') {
+      let t = String(v).replace(/[$\s]/g, '');
+      if (/,\d{1,2}$/.test(t)) t = t.replace(/\./g, '').replace(',', '.'); else t = t.replace(/,/g, '');
+      n = Number(t);
+    }
+    if (!Number.isFinite(n) || n <= 0) throw new ErrorValidacion(`${campo} no es un número válido`);
+    return Math.round(n * 100);
+  }
+
+  async function importarDescuentos(datos) {
+    const mes = periodo(datos && datos.periodo);
+    if (!Array.isArray(datos.filas) || !datos.filas.length) throw new ErrorValidacion('El archivo no tiene descuentos para importar.');
+    if (datos.filas.length > 3000) throw new ErrorValidacion('El archivo tiene demasiadas filas.');
+    const perfil = (await permisos()).perfil;
+    const puedeCrear = ['admin', 'retenciones'].includes(perfil);
+    const quien = texto(datos.descontado_por || usuarioActual || 'Importación de descuentos', 'quién hizo el descuento', { max: 80 });
+    const fechaDesc = fecha(datos.fecha || (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })());
+    const plan = (e) => {
+      const colPorCi = new Map(e.colaboradores.map((c) => [c.cedula, c]));
+      const entPorId = new Map(e.entidades.map((x) => [x.id, x]));
+      const empresaDe = (nombre) => e.empresas.find((x) => normalizar(x.nombre).trim() === normalizar(nombre).trim()) || null;
+      const entidadesDe = (nombre) => {
+        const n = normalizar(nombre).trim();
+        if (!n) return [];
+        if (/^(judicial(es)?|juzgado|retencion judicial|pension alimenticia)$/.test(n)) return e.entidades.filter((x) => x.tipo === 'judicial');
+        if (/^(otros descuentos|otros|adelantos?)$/.test(n)) return e.entidades.filter((x) => x.tipo === 'otros');
+        const exacta = e.entidades.filter((x) => normalizar(x.nombre).trim() === n);
+        if (exacta.length) return exacta;
+        return e.entidades.filter((x) => new RegExp(`(^|\\W)${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\W|$)`).test(normalizar(x.nombre)));
+      };
+      const usados = new Set(); // descuentos ya existentes que una fila del archivo reconoció
+      const filas = [];
+      for (const x of datos.filas) {
+        const f = { fila: x.fila, nombre: String(x.nombre || '').trim(), cedula: String(x.cedula ?? '').replace(/\D/g, ''), entidad: String(x.entidad || '').trim(), retencion: String(x.retencion ?? '').trim(), tipo: String(x.tipo ?? '').trim(), empresa: String(x.empresa || '').trim() };
+        filas.push(f);
+        try {
+          f.tipo = leerTipoDescuento(x.tipo);
+          f.importe = leerPesos(x.importe, 'el importe');
+          if (f.importe == null) throw new ErrorValidacion('falta el importe');
+          f.corrige = leerPesos(x.corrige, '"Dice hoy el sistema"');
+          if (!/^\d{6,8}$/.test(f.cedula)) throw new ErrorValidacion(f.cedula ? `la cédula ${f.cedula} no es válida` : 'falta la cédula');
+          const col = colPorCi.get(f.cedula);
+          if (!col) throw new ErrorValidacion('la persona no está cargada en el sistema');
+          f.nombre = col.nombre;
+          const ents = entidadesDe(f.entidad);
+          if (!ents.length) throw new ErrorValidacion(f.entidad ? `no encontré la entidad ${f.entidad}` : 'falta la entidad');
+          const idsEnt = new Set(ents.map((y) => y.id));
+          let cands = e.retenciones.filter((r) => r.colaborador_id === col.id && idsEnt.has(r.entidad_id)
+            && (r.periodo === mes || (r.periodo < mes && r.tope && r.importe_total != null && r.importe_total - descontadoDe(e, r.id) > 0)));
+          // Si tiene varias, la columna "Retención" dice cuál: beneficiario, regla (20% Nominal) o importe de la orden.
+          if (cands.length > 1 && f.retencion) {
+            const t = normalizar(f.retencion).trim();
+            const num = leerPesosSuave(f.retencion);
+            const elegidas = cands.filter((r) => (r.beneficiario && (normalizar(r.beneficiario).includes(t) || t.includes(normalizar(r.beneficiario))))
+              || (r.regla && normalizar(reglaCanonica(r.regla, { exigirBase: false })) === normalizar(reglaCanonica(f.retencion, { exigirBase: false })))
+              || (num != null && r.importe_total === num));
+            if (elegidas.length) cands = elegidas;
+          }
+          let ret = cands[0];
+          if (cands.length > 1) {
+            throw new ErrorValidacion(`tiene ${cands.length} retenciones de ${entPorId.get(cands[0].entidad_id).nombre} en ${nombreMesTxt(mes)}: escribí en la columna "Retención" cuál es (beneficiario, regla o importe de la orden)`);
+          }
+          f.entidad = ret ? entPorId.get(ret.entidad_id).nombre : f.entidad;
+          if (cierreDe(mes)) throw new ErrorValidacion(`${nombreMesTxt(mes)} está cerrado`);
+          const emp = empresaDe(f.empresa);
+          if (!f.empresa) throw new ErrorValidacion('falta la empresa donde se retuvo');
+          if (!emp) throw new ErrorValidacion(`la empresa ${f.empresa} no existe en el sistema`);
+          f.empresa = emp.nombre;
+          if (!ret) {
+            // Sin retención: se crea si la fila trae la regla con porcentaje.
+            if (f.corrige != null) throw new ErrorValidacion('no tiene una retención de ese tipo en el mes: no hay nada para corregir');
+            const regla = String(x.retencion || '').trim();
+            if (!esPorcentaje(regla)) throw new ErrorValidacion(`no tiene retención de ${ents.length === 1 ? ents[0].nombre : f.entidad} en ${nombreMesTxt(mes)}: creala primero, o escribí en "Retención" el porcentaje (por ejemplo 23% Líquido)`);
+            if (!puedeCrear) throw new ErrorValidacion('no tiene retención en el mes, y solo los perfiles Admin y Retenciones pueden crearla');
+            const ent = ents.length === 1 ? ents[0] : (ents.find((y) => /sin especificar/i.test(y.nombre)) || ents[0]);
+            exigirMesHabilitado(mes);
+            ret = {
+              id: e.sig++, colaborador_id: col.id, entidad_id: ent.id, periodo: mes, regla: reglaCanonica(regla), importe_total: null,
+              concepto: '', expediente: '', beneficiario: ent.tipo === 'judicial' ? 'A completar' : null,
+              cargado_por: quien, creado_en: ahora(), ...(sePuedeRepetir(ent) ? { mensual: true, hasta: null } : {}),
+            };
+            e.retenciones.push(ret);
+            f.retencionNueva = `${ent.nombre} · ${ret.regla}${ret.mensual ? ' · se repite cada mes' : ''}${ret.beneficiario ? ' · beneficiario a completar' : ''}`;
+            f.entidad = ent.nombre;
+          }
+          f.retencion = [ret.regla ? reglaCanonica(ret.regla, { exigirBase: false }) : '', ret.importe_total != null ? pesosTxt(ret.importe_total) : '', ret.beneficiario && ret.beneficiario !== 'A completar' ? ret.beneficiario : ''].filter(Boolean).join(' · ');
+          const deRet = e.descuentos.filter((d) => d.retencion_id === ret.id && d.tipo === f.tipo && !usados.has(d.id));
+          const limite = (extra) => {
+            if (ret.importe_total == null) return;
+            const pendiente = ret.importe_total - descontadoDe(e, ret.id) + extra;
+            if (f.importe > pendiente) throw new ErrorValidacion(pendiente <= 0 ? 'la retención ya está completa: no queda nada por descontar' : `supera lo que falta descontar de esa retención (${pesosTxt(pendiente)})`);
+          };
+          if (f.corrige != null) {
+            const viejo = deRet.find((d) => d.importe === f.corrige);
+            if (!viejo) {
+              const ya = deRet.find((d) => d.importe === f.importe);
+              if (ya) { usados.add(ya.id); f.estado = 'igual'; continue; }
+              throw new ErrorValidacion(`no encontré un descuento ${f.tipo} de ${pesosTxt(f.corrige)} para corregir`);
+            }
+            limite(viejo.importe);
+            usados.add(viejo.id);
+            Object.assign(viejo, { importe: f.importe, empresa_id: emp.id, editado_por: quien, editado_en: ahora() });
+            f.estado = 'corrige';
+            continue;
+          }
+          const igual = deRet.find((d) => d.importe === f.importe);
+          if (igual) { usados.add(igual.id); f.estado = 'igual'; continue; }
+          limite(0);
+          const id = e.sig++;
+          usados.add(id);
+          e.descuentos.push({ id, retencion_id: ret.id, importe: f.importe, tipo: f.tipo, empresa_id: emp.id, descontado_por: quien, fecha: fechaDesc, creado_en: ahora() });
+          f.estado = 'nuevo';
+        } catch (err) {
+          if (!(err instanceof ErrorValidacion)) throw err;
+          f.estado = 'error'; f.error = err.message;
+        }
+      }
+      const cuenta = (k) => filas.filter((y) => y.estado === k).length;
+      return { periodo: mes, filas, nuevos: cuenta('nuevo'), corrigen: cuenta('corrige'), iguales: cuenta('igual'), errores: cuenta('error'), retencionesNuevas: filas.filter((y) => y.retencionNueva).length };
+    };
+    if (!datos.aplicar) return plan(structuredClone(estado));
+    const previa = plan(structuredClone(estado));
+    if (!previa.nuevos && !previa.corrigen) throw new ErrorValidacion('No hay nada nuevo para cargar: todo lo del archivo ya está en el sistema.');
+    return modificar((e) => plan(e));
+  }
+  function leerPesosSuave(t) { try { return /\d/.test(t) && !/%|bpc/i.test(t) ? leerPesos(t, 'x') : null; } catch { return null; } }
 
   // Una empresa con descuentos no se borra, para no perder el historial.
   function eliminarEmpresa(id) {
@@ -2587,6 +2734,9 @@
     if (metodo === 'POST' && ruta === '/api/importar-planilla' && !['admin', 'retenciones'].includes((await permisos()).perfil)) {
       throw new ErrorValidacion('Solo los perfiles Admin y Retenciones pueden importar la planilla de Excel.', 403);
     }
+    if (metodo === 'POST' && ruta === '/api/importar-descuentos' && !['admin', 'retenciones', 'descuentos'].includes((await permisos()).perfil)) {
+      throw new ErrorValidacion('Solo los perfiles Admin, Retenciones y Descuento pueden importar descuentos.', 403);
+    }
     if (metodo === 'POST' && ruta === '/api/importar' && !(await permisos()).admin) {
       const c = cuerpo || {};
       const ents = new Set(estado.entidades.map((x) => normalizar(x.nombre)));
@@ -2605,6 +2755,7 @@
       if (ruta === '/api/descuentos') return crearDescuento(cuerpo || {});
       if (ruta === '/api/importar') return importarRetenciones(cuerpo || {});
       if (ruta === '/api/importar-planilla') return importarPlanilla(cuerpo || {});
+      if (ruta === '/api/importar-descuentos') return importarDescuentos(cuerpo || {});
       if ((m = ruta.match(/^\/api\/retenciones\/(\d+)\/importe$/))) return definirImporte(m[1], cuerpo || {});
       if ((m = ruta.match(/^\/api\/retenciones\/(\d+)\/editar$/))) return editarRetencion(m[1], cuerpo || {});
       if ((m = ruta.match(/^\/api\/retenciones\/(\d+)\/baja$/))) return darDeBaja(m[1]);
