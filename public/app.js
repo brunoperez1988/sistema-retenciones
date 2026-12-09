@@ -1191,6 +1191,112 @@ function conectarImportarPlanilla(boton, cat, alTerminar) {
   });
 }
 
+// ── Importar descuentos desde Excel (por ejemplo, lo que faltó cargar según el control de recibos) ──
+// Columnas (fila de títulos): Cédula, Nombre, Entidad, Retención, Tipo, Importe, Empresa y, opcional, "Dice hoy el sistema".
+function valoresDescuentos(filas) {
+  const t = (c) => sinTilde(c).replace(/[.:]/g, '');
+  const enc = filas.find((f) => f.celdas.some((c) => /^(cedula|ci)$/.test(t(c))) && f.celdas.some((c) => t(c) === 'importe'));
+  if (!enc) return { error: 'No encontré la fila de títulos con "Cédula" e "Importe".' };
+  const col = (re) => enc.celdas.findIndex((c) => re.test(t(c)));
+  const i = {
+    cedula: col(/^(cedula|ci)$/), nombre: col(/^(nombre|colaborador|persona)$/), entidad: col(/^(entidad|tipo de retencion)$/),
+    retencion: col(/^retencion/), tipo: col(/^(tipo|quincena|quincena \/ tipo)$/), importe: col(/^importe$/),
+    empresa: col(/^(empresa|cliente)/), corrige: col(/^dice hoy/),
+  };
+  if (i.entidad < 0 || i.tipo < 0 || i.empresa < 0) return { error: 'Faltan columnas: tiene que tener Entidad, Tipo y Empresa.' };
+  const val = (f, k) => (i[k] >= 0 ? f.celdas[i[k]] ?? '' : '');
+  const valores = filas.filter((f) => f.nro > enc.nro && f.celdas[i.cedula] != null && String(f.celdas[i.cedula]).trim() !== '' && val(f, 'importe') !== '')
+    .map((f) => ({ fila: f.nro, cedula: String(val(f, 'cedula')).trim(), nombre: String(val(f, 'nombre')).trim(), entidad: String(val(f, 'entidad')).trim(), retencion: String(val(f, 'retencion')).trim(), tipo: String(val(f, 'tipo')).trim(), importe: val(f, 'importe'), empresa: String(val(f, 'empresa')).trim(), corrige: val(f, 'corrige') }));
+  return { valores };
+}
+
+function conectarImportarDescuentos(boton, cat, alTerminar) {
+  boton.addEventListener('click', () => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'dialogo ancho';
+    dlg.innerHTML = `<form method="dialog" class="formulario" novalidate>
+      <h2>Importar descuentos de Excel</h2>
+      <p>Subí un Excel con una fila por descuento: <strong>Cédula, Nombre, Entidad, Retención, Tipo, Importe y Empresa</strong>${empresaSistemaActual.nombre ? `. Se cargan en <strong>${esc(empresaSistemaActual.nombre)}</strong>` : ''}. Antes de guardar te muestro qué va a entrar. Si un descuento ya está cargado, no se repite.</p>
+      <div class="campo"><label for="idc-archivo">Archivo de Excel (.xlsx)</label><input type="file" id="idc-archivo" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></div>
+      <div class="fila" id="idc-opciones" hidden>
+        <div class="campo"><label for="idc-hoja">Hoja</label><select id="idc-hoja"></select></div>
+        <div class="campo"><label for="idc-mes">Retenciones del mes</label><input type="month" id="idc-mes" value="${esc(cat.mes_trabajo || mesActual())}"></div>
+      </div>
+      <div id="idc-zona"></div>
+      <div class="acciones"><button class="boton" type="button" id="idc-guardar" hidden>Importar</button><button class="boton secundario" value="cancelar" formnovalidate>Cerrar</button></div>
+    </form>`;
+    document.body.appendChild(dlg);
+    const zona = dlg.querySelector('#idc-zona');
+    const selHoja = dlg.querySelector('#idc-hoja');
+    const inMes = dlg.querySelector('#idc-mes');
+    const btn = dlg.querySelector('#idc-guardar');
+    let hojas = [];
+    let enviar = null;
+    const msj = (clase, html) => { zona.innerHTML = `<div class="mensaje ${clase}" style="margin-top:12px">${html}</div>`; };
+    async function previa() {
+      btn.hidden = true; enviar = null;
+      const hoja = hojas[Number(selHoja.value)];
+      if (!hoja) return;
+      zona.innerHTML = '<p class="cargando">Leyendo el archivo…</p>';
+      let r;
+      try { r = valoresDescuentos(await hoja.cargar()); } catch { msj('error', 'No pude leer esa hoja.'); return; }
+      if (r.error) { msj('error', `${esc(r.error)} Revisá que sea la hoja correcta.`); return; }
+      if (!r.valores.length) { msj('error', `La hoja <strong>${esc(hoja.nombre)}</strong> no tiene descuentos.`); return; }
+      const cuerpo = { periodo: inMes.value, filas: r.valores, descontado_por: recordar.leer('quien') || usuarioSesion(), fecha: hoy() };
+      let res;
+      try { res = await api('/api/importar-descuentos', { metodo: 'POST', cuerpo: { ...cuerpo, aplicar: false } }); }
+      catch (e) { msj('error', esc(e.validacion ? e.message : MENSAJE_FALLA)); return; }
+      const est = { nuevo: ['completa', 'Nuevo'], corrige: ['a-definir', 'Corrige'], igual: ['pendiente', 'Ya estaba'], error: ['arrastre', 'No se carga'] };
+      const orden = { error: 0, corrige: 1, nuevo: 2, igual: 3 };
+      const filas = [...res.filas].sort((a, b) => orden[a.estado] - orden[b.estado] || a.fila - b.fila);
+      const pesos = (c) => (c == null ? '' : moneda(c));
+      zona.innerHTML = `
+        <div class="mensaje ${res.nuevos || res.corrigen ? 'ok' : 'editando'}" style="margin-top:12px">
+          Hoja <strong>${esc(hoja.nombre)}</strong> → retenciones de <strong>${esc(nombreMes(res.periodo))}</strong>: ${res.filas.length} ${res.filas.length === 1 ? 'fila' : 'filas'}.<br>
+          <strong>${res.nuevos}</strong> ${res.nuevos === 1 ? 'descuento nuevo' : 'descuentos nuevos'}${res.corrigen ? ` · <strong>${res.corrigen}</strong> ${res.corrigen === 1 ? 'corrige' : 'corrigen'} el importe` : ''} · <strong>${res.iguales}</strong> ya ${res.iguales === 1 ? 'estaba' : 'estaban'}${res.errores ? ` · <strong>${res.errores}</strong> no se ${res.errores === 1 ? 'puede' : 'pueden'} cargar` : ''}${res.retencionesNuevas ? ` · ${res.retencionesNuevas} ${res.retencionesNuevas === 1 ? 'retención nueva' : 'retenciones nuevas'}` : ''}
+        </div>
+        <div class="tabla-contenedor" style="margin-top:10px;max-height:46vh;overflow:auto"><table>
+          <thead><tr><th>Fila</th><th>Colaborador</th><th>Retención</th><th>Tipo</th><th class="num">Importe</th><th>Empresa</th><th>Qué pasa</th></tr></thead>
+          <tbody>${filas.map((f) => `<tr><td>${f.fila}</td><td>${esc(f.nombre)}<span class="sec"> · CI ${esc(f.cedula)}</span></td>
+            <td>${esc(f.entidad)}${f.retencion ? `<span class="sec"> · ${esc(f.retencion)}</span>` : ''}${f.retencionNueva ? ' <span class="etiqueta-tipo mensual">retención nueva</span>' : ''}</td>
+            <td>${esc(f.tipo)}</td><td class="num">${esc(pesos(f.importe))}</td><td>${esc(f.empresa)}</td>
+            <td><span class="etiqueta-tipo ${est[f.estado][0]}">${est[f.estado][1]}</span>${f.estado === 'corrige' ? `<span class="sec"> antes ${esc(pesos(f.corrige))}</span>` : ''}${f.error ? `<span class="sec"> ${esc(f.error)}</span>` : ''}</td></tr>`).join('')}</tbody>
+        </table></div>`;
+      if (res.nuevos || res.corrigen) {
+        btn.hidden = false;
+        const n = res.nuevos + res.corrigen;
+        btn.textContent = `Importar ${n} ${n === 1 ? 'descuento' : 'descuentos'}`;
+        enviar = cuerpo;
+      }
+    }
+    dlg.querySelector('#idc-archivo').addEventListener('change', async (ev) => {
+      const archivo = ev.target.files[0];
+      dlg.querySelector('#idc-opciones').hidden = true; btn.hidden = true; zona.innerHTML = '';
+      if (!archivo) return;
+      if (/\.xls$/i.test(archivo.name)) { msj('error', 'Ese archivo es de Excel viejo (.xls). Abrilo en Excel y guardalo como <strong>Libro de Excel (.xlsx)</strong>.'); return; }
+      try { hojas = await leerXlsx(await archivo.arrayBuffer()); } catch { msj('error', 'No pude abrir el archivo. Tiene que ser un Excel .xlsx.'); return; }
+      if (!hojas.length) { msj('error', 'El Excel no tiene hojas.'); return; }
+      selHoja.innerHTML = hojas.map((h, i) => `<option value="${i}">${esc(h.nombre)}</option>`).join('');
+      dlg.querySelector('#idc-opciones').hidden = false;
+      previa();
+    });
+    selHoja.addEventListener('change', previa);
+    inMes.addEventListener('change', previa);
+    btn.addEventListener('click', async () => {
+      if (!enviar) return;
+      btn.disabled = true;
+      try {
+        const res = await api('/api/importar-descuentos', { metodo: 'POST', cuerpo: { ...enviar, aplicar: true } });
+        dlg.close();
+        aviso(`Listo: ${res.nuevos} ${res.nuevos === 1 ? 'descuento nuevo' : 'descuentos nuevos'}${res.corrigen ? ` y ${res.corrigen} ${res.corrigen === 1 ? 'corregido' : 'corregidos'}` : ''}${res.retencionesNuevas ? ` (${res.retencionesNuevas} ${res.retencionesNuevas === 1 ? 'retención nueva' : 'retenciones nuevas'})` : ''}.`);
+        alTerminar();
+      } catch (e) { btn.disabled = false; msj('error', esc(e.validacion ? e.message : MENSAJE_FALLA)); }
+    });
+    dlg.addEventListener('close', () => dlg.remove());
+    dlg.showModal();
+  });
+}
+
 async function vistaRetenciones(_params, vigente) {
   const cat = await api('/api/catalogos');
   if (!vigente()) return;
@@ -1573,7 +1679,8 @@ async function vistaDescuentos(params, vigente) {
   if (filtrosDesc.periodo === null) filtrosDesc.periodo = mesDesc;
 
   $app.innerHTML = `
-    <div class="encabezado"><div><h1>Descuentos</h1><p>Lo que efectivamente se le descontó a cada colaborador. Nunca puede superar el total de la retención.</p></div></div>
+    <div class="encabezado"><div><h1>Descuentos</h1><p>Lo que efectivamente se le descontó a cada colaborador. Nunca puede superar el total de la retención.</p></div>
+      ${LOCAL && ['admin', 'retenciones', 'descuentos'].includes(permisosActuales.perfil === undefined ? 'admin' : permisosActuales.perfil) ? '<button class="boton secundario" type="button" id="importar-descuentos">Importar descuentos de Excel</button>' : ''}</div>
     <div class="apilado">
       <section class="tarjeta">
         <h2>Registrar descuento · ${esc(nombreMes(mesDesc))}</h2>
@@ -1641,6 +1748,9 @@ async function vistaDescuentos(params, vigente) {
   selTipoRet.addEventListener('change', ajustarEntidades, true);
   ajustarEntidades();
   document.getElementById('h-empresa').value = filtrosDesc.empresa_id;
+
+  const btnImpDesc = document.getElementById('importar-descuentos');
+  if (btnImpDesc) conectarImportarDescuentos(btnImpDesc, cat, () => navegar());
 
   const form = document.getElementById('form-desc');
   const selColab = form.querySelector('#d-colab');
