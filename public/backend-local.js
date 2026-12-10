@@ -2509,6 +2509,26 @@
     ]);
   }
 
+  // ── Ejemplo de planilla para "Importar planilla de Excel" ──
+  // Mismo formato que espera el importador: fila de títulos con Nombre, Cédula y una columna por cooperativa o ANDA.
+  // La hoja se llama como el mes, así al subirla se elige sola.
+  function armarEjemploPlanilla(f) {
+    const mes = periodo(f.mes || (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; })());
+    const nombreHoja = nombreMesTxt(mes).replace(/^./, (c) => c.toUpperCase());
+    const entidades = ['COPAC', 'COMAG', 'HORIZONTE', 'VERDE', 'CINTEPA', 'COPOL', 'ACAC', 'ANDA'];
+    const fila = (nombre, ci, valores) => [nombre, ci, ...entidades.map((x) => valores[x] ?? '')];
+    return {
+      hoja: nombreHoja,
+      titulo: `Retenciones de cooperativas y ANDA · ${nombreHoja}`,
+      subtitulo: 'Ejemplo: una fila por persona con su cédula. En cada columna poné el importe del mes (o "1,5 BPC", o "10% del líquido"); dejá vacío lo que no corresponda. Borrá estas filas de ejemplo y cargá las tuyas.',
+      columnas: [{ titulo: 'Nombre', ancho: 30 }, { titulo: 'Cédula', ancho: 14 }, ...entidades.map((x) => ({ titulo: x, tipo: 'moneda', ancho: 13 }))],
+      filas: [
+        fila('Juan Ejemplo', '1.234.567-2', { COPAC: 250000, ANDA: 185050 }),
+        fila('María Ejemplo', '2.345.678-3', { COMAG: '10% del líquido', VERDE: '1,5 BPC' }),
+      ],
+    };
+  }
+
   // ── Personas con retención en el mes ──
   // Una fila por persona (sin repetir) con documento, nombre y tipo de retención, de las retenciones del mes
   // (tengan o no descuentos cargados). Respeta los filtros de persona, tipo de retención, entidad y búsqueda.
@@ -2778,6 +2798,7 @@
     const f = Object.fromEntries([...url.searchParams].filter(([, v]) => v));
     if (url.pathname === '/api/pagos/mi-dinero') return archivoMiDinero(f);
     if (url.pathname === '/api/descuentos/personas') return xlsx(armarPersonasDescuento(f));
+    if (url.pathname === '/api/importar-planilla/ejemplo') return xlsx(armarEjemploPlanilla(f));
     if (url.pathname === '/api/historial/excel') { await exigirPerfil(['admin'], SOLO_ADMIN_HISTORIAL); return xlsx(armarHistorial(f)); }
     const rep = url.pathname.endsWith('planilla') ? armarPlanilla(f) : url.pathname.endsWith('entidades') ? armarPorEntidad(f) : armarAbonar(f);
     if (f.formato === 'csv') return csv(rep.columnas, rep.filas);
