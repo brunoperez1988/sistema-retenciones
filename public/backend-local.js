@@ -1148,8 +1148,9 @@
   const MAX_COMPROBANTE = 10 * 1024 * 1024;
 
   // Las judiciales se pagan por persona: se eligen las que se depositan y cada pago guarda sus "items"
-  // (retención + mes de origen). Lo judicial que quedó sin pagar en un mes cerrado pasa a los Pagos de los meses siguientes.
-  const PASA_SALDO_JUDICIAL = true;
+  // (retención + mes de origen). En Pagos de cada mes se ve solo lo de ese mes (Bruno, 10/12/2026): lo judicial que quedó
+  // sin depositar se paga eligiendo su mes, y lo que falta por no tener beneficiario se sigue en Reportes → "Sin beneficiario".
+  const PASA_SALDO_JUDICIAL = false;
   const sinBeneficiario = (x) => !String(x.beneficiario || '').trim() || x.beneficiario === 'A completar';
 
   function itemsDelMes(mes) {
@@ -1226,10 +1227,52 @@
       total: lista.reduce((a, g) => a + g.importe, 0), pagado: lista.reduce((a, g) => a + g.pagado, 0), pendiente: lista.reduce((a, g) => a + g.pendiente, 0) };
   }
 
+  // Judiciales retenidas que no se depositaron porque falta el beneficiario, de todos los meses.
+  function judicialesSinBeneficiario(f = {}) {
+    const crudas = new Map(estado.retenciones.map((r) => [r.id, r]));
+    const ents = new Map(estado.entidades.map((x) => [x.id, x]));
+    const pagados = mapaPagados();
+    const pagosSinItems = (estado.pagos || []).filter((p) => !p.items);
+    const meses = new Set();
+    for (const d of estado.descuentos) {
+      const r = crudas.get(d.retencion_id);
+      if (r && (ents.get(r.entidad_id) || {}).tipo === 'judicial') meses.add(mesImputado(d, r));
+    }
+    const info = new Map(listarRetenciones().map((r) => [r.id, r]));
+    const q = normalizar(f.q || '');
+    const filas = [];
+    for (const m of [...meses].sort()) {
+      for (const it of itemsDelMes(m)) {
+        if (!it.sin_beneficiario || pagados.has(`${it.retencion_id}|${m}`) || pagosSinItems.some((p) => p.mes === m && p.entidad_id === it.entidad_id)) continue;
+        const r = info.get(it.retencion_id) || {};
+        const fila = { ...it, entidad: r.entidad || '', regla: r.regla || '', concepto: r.concepto || '', expediente: r.expediente || '' };
+        if (q && !normalizar(`${fila.colaborador} ${fila.cedula} ${fila.entidad} ${fila.concepto} ${fila.expediente}`).includes(q)) continue;
+        filas.push(fila);
+      }
+    }
+    return filas.sort((a, b) => a.mes_origen.localeCompare(b.mes_origen) || a.colaborador.localeCompare(b.colaborador, 'es'));
+  }
+
+  function reporteSinBeneficiario(f = {}) {
+    const filas = judicialesSinBeneficiario(f);
+    return { filas, total: filas.reduce((a, x) => a + x.importe, 0) };
+  }
+
+  function armarSinBeneficiario(f) {
+    const rep = reporteSinBeneficiario(f);
+    const columnas = [
+      { titulo: 'Mes retenido', ancho: 13 }, { titulo: 'Cédula', ancho: 12 }, { titulo: 'Colaborador', ancho: 30 }, { titulo: 'Entidad', ancho: 26 },
+      { titulo: 'Regla', ancho: 16 }, { titulo: 'Concepto', ancho: 22 }, { titulo: 'Expediente / Juzgado', ancho: 22 }, { titulo: 'Retenido sin depositar', tipo: 'moneda', ancho: 18 },
+    ];
+    const cuerpo = rep.filas.map((x) => [nombreMesTxt(x.mes_origen), x.cedula, x.colaborador, x.entidad, x.regla, x.concepto, x.expediente, x.importe]);
+    cuerpo.push({ negrita: true, celdas: ['TOTAL', '', `${rep.filas.length} ${rep.filas.length === 1 ? 'retención' : 'retenciones'}`, '', '', '', '', rep.total] });
+    return { columnas, filas: cuerpo, titulo: 'Judiciales sin depositar por falta de beneficiario', hoja: 'Sin beneficiario' };
+  }
+
   // Entidades del mes que todavía no tienen el pago registrado, o cuyo importe cambió después de pagar.
   // ANDA se puede cerrar con el pago registrado aunque el importe no coincida; las demás aceptan hasta $ 10 de diferencia.
   function pagosPendientes(mes) {
-    // Las judiciales no frenan el cierre: lo que no se depositó pasa a los Pagos del mes siguiente.
+    // Las judiciales no frenan el cierre: lo que no se depositó se paga desde Pagos de su mes.
     // "Otros descuentos" tampoco: se puede registrar el pago, pero no hace falta para cerrar.
     const DIFERENCIA_ACEPTADA = 1000; // $ 10,00 en centésimos
     const cuadra = (g) => normalizar(g.entidad) === 'anda' || Math.abs(g.pago.importe - g.importe) <= DIFERENCIA_ACEPTADA;
@@ -2731,6 +2774,7 @@
       if (ruta === '/api/reportes/planilla') return listarRetenciones(f);
       if (ruta === '/api/reportes/abonar') return reporteAbonar(f);
       if (ruta === '/api/reportes/entidades') return reportePorEntidad(f);
+      if (ruta === '/api/reportes/sin-beneficiario') return reporteSinBeneficiario(f);
       if (ruta === '/api/datos') return infoDatos();
       if (ruta === '/api/historial') { await exigirPerfil(['admin'], SOLO_ADMIN_HISTORIAL); return listarHistorial(f); }
       if (ruta === '/api/pagos') return listarPagos(f);
@@ -2800,8 +2844,10 @@
     if (url.pathname === '/api/descuentos/personas') return xlsx(armarPersonasDescuento(f));
     if (url.pathname === '/api/importar-planilla/ejemplo') return xlsx(armarEjemploPlanilla(f));
     if (url.pathname === '/api/historial/excel') { await exigirPerfil(['admin'], SOLO_ADMIN_HISTORIAL); return xlsx(armarHistorial(f)); }
-    const rep = url.pathname.endsWith('planilla') ? armarPlanilla(f) : url.pathname.endsWith('entidades') ? armarPorEntidad(f) : armarAbonar(f);
+    const rep = url.pathname.endsWith('planilla') ? armarPlanilla(f) : url.pathname.endsWith('entidades') ? armarPorEntidad(f)
+      : url.pathname.endsWith('sin-beneficiario') ? armarSinBeneficiario(f) : armarAbonar(f);
     if (f.formato === 'csv') return csv(rep.columnas, rep.filas);
+    if (url.pathname.endsWith('sin-beneficiario')) return xlsx({ ...rep, subtitulo: `Todos los meses · Generado el ${new Date().toLocaleString('es-UY')}` });
     return xlsx({ ...rep, subtitulo: `${textoFiltros(f)} · Generado el ${new Date().toLocaleString('es-UY')}` });
   }
 

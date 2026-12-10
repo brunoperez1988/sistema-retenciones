@@ -2054,7 +2054,7 @@ async function vistaPagos(_params, vigente) {
     <section class="indicadores" aria-label="Resumen de pagos">
       <div class="indicador pactado"><div class="titulo">A abonar</div><div class="valor">${moneda(d.total)}</div><div class="detalle">${d.grupos.length} ${d.grupos.length === 1 ? 'entidad' : 'entidades'}${deAntes ? ` · incluye ${moneda(deAntes)} judiciales sin depositar de meses anteriores` : ''}</div></div>
       <div class="indicador retenido"><div class="titulo">Pagado</div><div class="valor">${moneda(d.pagado)}</div><div class="detalle">${completos} de ${d.grupos.length} completas</div></div>
-      <div class="indicador disponible"><div class="titulo">Falta pagar</div><div class="valor">${moneda(d.pendiente)}</div><div class="detalle">${sinDatos ? `${moneda(sinDatos)} no se pueden depositar: falta el beneficiario` : 'Las judiciales que queden pasan al mes siguiente'}</div></div>
+      <div class="indicador disponible"><div class="titulo">Falta pagar</div><div class="valor">${moneda(d.pendiente)}</div><div class="detalle">${sinDatos ? `${moneda(sinDatos)} no se pueden depositar: falta el beneficiario` : 'Solo lo descontado en este mes'}</div></div>
     </section>
     <section class="tarjeta">
       <h2>Entidades de ${esc(nombreMes(d.mes).toLowerCase())}</h2>
@@ -2322,6 +2322,7 @@ async function vistaReportes(params, vigente) {
       ${puedeVerPestana('planilla') ? '<button type="button" role="tab" data-pestana="planilla">Planilla de personas con retenciones</button>' : ''}
       <button type="button" role="tab" data-pestana="entidades">Por entidad acreedora</button>
       <button type="button" role="tab" data-pestana="abonar">A abonar</button>
+      <button type="button" role="tab" data-pestana="sin-beneficiario">Sin beneficiario</button>
       <button type="button" role="tab" data-pestana="constancia">Constancia por funcionario</button>
       ${puedeVerPestana('historial') ? '<button type="button" role="tab" data-pestana="historial">Historial de cambios</button>' : ''}
     </div>
@@ -2357,6 +2358,17 @@ async function vistaReportes(params, vigente) {
     document.getElementById('rp-descarga').innerHTML = '';
     if (filtrosRep.pestana === 'constancia') { await pestanaConstancia(opciones, resultado, cat); return; }
     if (filtrosRep.pestana === 'historial') { await pestanaHistorial(opciones, resultado); return; }
+    if (filtrosRep.pestana === 'sin-beneficiario') {
+      // Es de todos los meses: los filtros de arriba no aplican.
+      document.getElementById('rp-filtros').hidden = true;
+      opciones.innerHTML = `<h2>Judiciales sin depositar por falta de beneficiario</h2>
+        <p class="nota">Lo que se retuvo y todavía no se pudo pagar porque falta el beneficiario, de todos los meses.
+        En Pagos cada mes muestra solo lo suyo: cuando completás el beneficiario, la pagás eligiendo en Pagos el mes en que se retuvo.</p>`;
+      const rep = await api('/api/reportes/sin-beneficiario');
+      resultado.innerHTML = tablaSinBeneficiario(rep);
+      conectarEditarBeneficiario(resultado, rep.filas.map((x) => ({ id: x.retencion_id, colaborador: x.colaborador, entidad: x.entidad, repite: true, beneficiario: 'A completar' })), recargar);
+      return;
+    }
     if (filtrosRep.pestana === 'planilla') {
       opciones.innerHTML = '<h2>Planilla de personas con retenciones</h2>';
       const filas = await api(`/api/reportes/planilla?${consulta()}`);
@@ -2383,7 +2395,8 @@ async function vistaReportes(params, vigente) {
     const ruta = filtrosRep.pestana;
     const qs = consulta();
     qs.set('formato', formato);
-    const nombre = `${{ planilla: 'planilla-retenciones', entidades: 'retenciones-por-entidad', abonar: 'a-abonar' }[ruta]}${filtrosRep.periodo ? '-' + filtrosRep.periodo : ''}.${formato}`;
+    const sinBenef = ruta === 'sin-beneficiario';
+    const nombre = `${{ planilla: 'planilla-retenciones', entidades: 'retenciones-por-entidad', abonar: 'a-abonar', 'sin-beneficiario': 'judiciales-sin-beneficiario' }[ruta]}${filtrosRep.periodo && !sinBenef ? '-' + filtrosRep.periodo : ''}.${formato}`;
     try { await descargarArchivo(`/api/reportes/${ruta}?${qs}`, nombre); }
     catch { fallaEnLinea(zonaDescarga, () => bajar(formato)); }
   };
@@ -2585,6 +2598,23 @@ function tablaPorEntidad(rep) {
         <td class="num">${moneda(g.para_descontar)}</td><td class="num">${moneda(g.descontado)}</td><td class="num">${moneda(g.falta)}</td><td colspan="3"></td></tr>`).join('')}
     </tbody>
     <tfoot><tr><td colspan="2">Total</td><td class="num">${moneda(rep.para_descontar)}</td><td class="num">${moneda(rep.descontado)}</td><td class="num">${moneda(rep.falta)}</td><td colspan="3"></td></tr></tfoot>
+  </table></div>`;
+}
+
+function tablaSinBeneficiario(rep) {
+  if (!rep.filas.length) return '<div class="tabla-contenedor"><p class="vacio">No hay judiciales pendientes por falta de beneficiario.</p></div>';
+  return `<div class="tabla-contenedor"><table>
+    <thead><tr><th>Mes retenido</th><th>Cédula</th><th>Nombre y apellido</th><th>Entidad</th><th>Concepto / Expediente</th><th class="num">Retenido sin depositar</th><th>Beneficiario</th></tr></thead>
+    <tbody>${rep.filas.map((x) => `<tr>
+      <td>${esc(nombreMes(x.mes_origen))}</td>
+      <td>${esc(cedula(x.cedula))}</td>
+      <td>${esc(x.colaborador)}${x.regla ? `<span class="sec">${esc(x.regla)}</span>` : ''}</td>
+      <td>${esc(x.entidad)}</td>
+      <td>${esc(x.concepto || x.expediente) || '<span class="sec">—</span>'}</td>
+      <td class="num">${moneda(x.importe)}</td>
+      <td><span class="etiqueta-tipo a-definir">A completar</span> <button class="enlace" type="button" data-benef="${x.retencion_id}">Completar</button></td></tr>`).join('')}
+    </tbody>
+    <tfoot><tr><td colspan="5">Total (${rep.filas.length} ${rep.filas.length === 1 ? 'retención' : 'retenciones'})</td><td class="num">${moneda(rep.total)}</td><td></td></tr></tfoot>
   </table></div>`;
 }
 
