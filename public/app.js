@@ -1107,6 +1107,7 @@ function conectarImportarPlanilla(boton, cat, alTerminar) {
       <h2>Importar planilla de cooperativas y ANDA</h2>
       <p>Subí el Excel del mes (por ejemplo <em>Retenciones para quincenas.xlsx</em>). Se cargan solo las columnas de cooperativas y ANDA${empresaSistemaActual.nombre ? `, en <strong>${esc(empresaSistemaActual.nombre)}</strong>` : ''}. Antes de guardar te muestro qué va a entrar.</p>
       <div class="campo"><label for="ip-archivo">Planilla de Excel (.xlsx)</label><input type="file" id="ip-archivo" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></div>
+      <p class="nota" style="margin:-4px 0 12px">¿No sabés qué formato usar? <button class="enlace" type="button" id="ip-ejemplo">Descargar un Excel de ejemplo</button></p>
       <div class="fila" id="ip-opciones" hidden>
         <div class="campo"><label for="ip-hoja">Hoja</label><select id="ip-hoja"></select></div>
         <div class="campo"><label for="ip-mes">Cargar en el mes</label><input type="month" id="ip-mes" value="${esc(cat.mes_trabajo || mesActual())}"></div>
@@ -1173,6 +1174,11 @@ function conectarImportarPlanilla(boton, cat, alTerminar) {
       selHoja.value = String(i >= 0 ? i : hojas.length - 1);
       dlg.querySelector('#ip-opciones').hidden = false;
       previa();
+    });
+    dlg.querySelector('#ip-ejemplo').addEventListener('click', async () => {
+      const mes = inMes.value || cat.mes_trabajo || mesActual();
+      try { await descargarArchivo(`/api/importar-planilla/ejemplo?${new URLSearchParams({ mes })}`, `Ejemplo planilla cooperativas y ANDA ${mes}.xlsx`); }
+      catch (e) { msj('error', esc(e.validacion ? e.message : MENSAJE_FALLA)); }
     });
     selHoja.addEventListener('change', previa);
     inMes.addEventListener('change', () => { const i = hojaDelMes(); if (i >= 0) selHoja.value = String(i); previa(); });
