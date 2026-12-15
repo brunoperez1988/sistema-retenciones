@@ -2584,14 +2584,33 @@
     const personas = new Map();
     const ORDEN_TIPO = ['judicial', 'comercial', 'otros'];
     for (const r of filas0) {
-      if (!personas.has(r.cedula)) personas.set(r.cedula, { nombre: r.colaborador, tipos: new Set() });
+      if (!personas.has(r.cedula)) personas.set(r.cedula, { nombre: r.colaborador, tipos: new Set(), judiciales: [] });
       personas.get(r.cedula).tipos.add(r.tipo);
+      if (r.tipo === 'judicial') personas.get(r.cedula).judiciales.push(r);
     }
+    // Detalle de lo judicial: porcentaje y sobre qué (nominal o líquido), cantidad de BPC o monto en pesos.
+    // Si tiene más de una judicial, los valores van juntos en la misma celda separados por " + ".
+    const detalleJudicial = (js) => {
+      const pct = []; const base = []; const bpc = []; const monto = [];
+      for (const r of js) {
+        if (r.porcentaje != null) {
+          pct.push(`${String(r.porcentaje).replace('.', ',')}%`);
+          base.push(r.base === 'nominal' ? 'Nominal' : r.base === 'liquido' ? 'Líquido' : 'Sin indicar');
+        }
+        const b = String(r.regla || '').match(/(\d+(?:[.,]\d+)?)\s*bpc/i);
+        if (b) bpc.push(b[1].replace('.', ','));
+        if (r.importe_total != null) monto.push(r.importe_total);
+      }
+      const unir = (xs) => [...new Set(xs)].join(' + ');
+      return [unir(pct), base.length > 1 && new Set(base).size === 1 ? base[0] : unir(base), unir(bpc),
+        monto.length === 1 ? monto[0] : monto.map((v) => pesosTxt(v)).join(' + ')];
+    };
     const [a, m] = mes.split('-');
     if (!personas.size) throw new ErrorValidacion(`No hay retenciones en ${m}/${a} con esos filtros.`);
     const filas = [...personas].sort((x, y) => x[1].nombre.localeCompare(y[1].nombre, 'es'))
-      .map(([ci, p]) => [ci, p.nombre, [...p.tipos].sort((x, y) => ORDEN_TIPO.indexOf(x) - ORDEN_TIPO.indexOf(y)).map((t) => TIPO_TXT[t] || t).join(', ')]);
-    const columnas = [{ titulo: 'Documento', ancho: 14 }, { titulo: 'Nombre y apellido', ancho: 40 }, { titulo: 'Tipo de retención', ancho: 28 }];
+      .map(([ci, p]) => [ci, p.nombre, [...p.tipos].sort((x, y) => ORDEN_TIPO.indexOf(x) - ORDEN_TIPO.indexOf(y)).map((t) => TIPO_TXT[t] || t).join(', '), ...detalleJudicial(p.judiciales)]);
+    const columnas = [{ titulo: 'Documento', ancho: 14 }, { titulo: 'Nombre y apellido', ancho: 40 }, { titulo: 'Tipo de retención', ancho: 28 },
+      { titulo: '% judicial', ancho: 11 }, { titulo: 'Nominal o líquido', ancho: 16 }, { titulo: 'Cantidad de BPC', ancho: 15 }, { titulo: 'Monto judicial', tipo: 'moneda', ancho: 16 }];
     return { columnas, filas, hoja: 'Personas', titulo: `Personas con retención en ${m}/${a}`, subtitulo: `${filas.length} ${filas.length === 1 ? 'persona' : 'personas'} · Generado el ${new Date().toLocaleString('es-UY')}` };
   }
 
