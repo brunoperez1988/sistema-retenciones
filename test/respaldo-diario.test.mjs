@@ -1,7 +1,7 @@
-// Pruebas del respaldo automático semanal (api/respaldo-semanal.js), con un GitHub de mentira.
+// Pruebas del respaldo automático diario (api/respaldo-diario.js), con un GitHub de mentira.
 import test from 'node:test';
 import assert from 'node:assert';
-import { lunesDeLaSemana, respaldarEmpresa } from '../api/respaldo-semanal.js';
+import { fechaDeHoyUruguay, respaldarEmpresa } from '../api/respaldo-diario.js';
 
 const SHI = { clave: 'shi', nombre: 'SHI', origen: 'datos/retenciones.json', destino: 'respaldos/' };
 
@@ -18,13 +18,14 @@ function githubFalso(archivos) {
   return { f, pedidos, archivos };
 }
 
-test('la copia lleva la fecha del lunes, en hora de Uruguay', () => {
-  assert.equal(lunesDeLaSemana(new Date('2026-11-30T06:00:00Z')), '2026-11-30'); // lunes 3 AM en Uruguay
-  assert.equal(lunesDeLaSemana(new Date('2026-11-25T19:00:00Z')), '2026-11-23'); // miércoles
-  assert.equal(lunesDeLaSemana(new Date('2026-11-30T02:00:00Z')), '2026-11-23'); // domingo 23 h en Uruguay
+test('la copia lleva la fecha del día, en hora de Uruguay', () => {
+  assert.equal(fechaDeHoyUruguay(new Date('2026-12-18T01:00:00Z')), '2026-12-17'); // 22:00 del 17 en Uruguay (hora del cron)
+  assert.equal(fechaDeHoyUruguay(new Date('2026-12-18T01:59:00Z')), '2026-12-17'); // 22:59, Vercel puede atrasarse hasta una hora
+  assert.equal(fechaDeHoyUruguay(new Date('2026-12-17T15:00:00Z')), '2026-12-17'); // mediodía
+  assert.equal(fechaDeHoyUruguay(new Date('2026-12-18T03:00:00Z')), '2026-12-18'); // medianoche en Uruguay
 });
 
-test('guarda la copia marcada con su empresa, y no la repite en la misma semana', async () => {
+test('guarda la copia marcada con su empresa, y no la repite el mismo día', async () => {
   const g = githubFalso({ 'datos/retenciones.json': JSON.stringify({ sistema: 'Sistema de Retenciones', retenciones: [{ id: 1 }] }) });
   const r1 = await respaldarEmpresa(SHI, { token: 'x', repo: 'a/b', fecha: '2026-11-30', fetch: g.f });
   assert.equal(r1.estado, 'guardado');
