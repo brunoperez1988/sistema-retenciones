@@ -2820,7 +2820,7 @@ async function vistaRespaldo(_params, vigente) {
     ${seccionContrasena()}
     ${!tienePerfil('admin') ? '' : `<section class="tarjeta" id="sec-respaldo-auto" style="margin-bottom:20px">
       <h2>Respaldo automático</h2>
-      <p>Todos los lunes de madrugada se guarda <strong>sola</strong> una copia de los datos de SHI y de AGLH en GitHub. No tenés que hacer nada. Si alguna vez algo sale mal, desde acá podés descargar o recuperar la copia de una semana.</p>
+      <p>Todos los días a las 22:00 se guarda <strong>sola</strong> una copia de los datos de SHI y de AGLH en GitHub. No tenés que hacer nada. Si alguna vez algo sale mal, desde acá podés descargar o recuperar la copia de cualquier día.</p>
       <div id="lista-respaldo-auto"><p class="nota">Buscando las copias…</p></div>
     </section>
     <div class="columnas">
@@ -2933,7 +2933,7 @@ async function vistaRespaldo(_params, vigente) {
   });
 }
 
-// Lista de las copias semanales que guarda Vercel (las últimas 8; el resto se ve con “Ver todas”).
+// Lista de las copias diarias que guarda Vercel (las últimas 10; el resto se ve con “Ver todas”).
 async function cargarRespaldosAuto(vigente, todas = false) {
   const caja = document.getElementById('lista-respaldo-auto');
   if (!caja) return;
@@ -2942,17 +2942,17 @@ async function cargarRespaldosAuto(vigente, todas = false) {
   catch (e) { console.error(e); if (vigente()) caja.innerHTML = `<div class="mensaje error">No se pudo ver la lista de copias: ${esc(e.message || MENSAJE_FALLA)}</div>`; return; }
   if (!vigente()) return;
   if (!r.conectado) { caja.innerHTML = '<p class="nota">Para que funcione, esta computadora tiene que estar conectada a GitHub (más arriba).</p>'; return; }
-  if (!r.copias.length) { caja.innerHTML = '<p class="nota">Todavía no hay copias guardadas. La primera se hace el próximo lunes.</p>'; return; }
-  const dias = diasDesde(`${r.copias[0].fecha} 06:00:00`);
-  const atrasado = dias !== null && dias > 8;
-  const visibles = todas ? r.copias : r.copias.slice(0, 8);
+  if (!r.copias.length) { caja.innerHTML = '<p class="nota">Todavía no hay copias guardadas. La primera se hace hoy a las 22:00.</p>'; return; }
+  const dias = diasDesde(`${r.copias[0].fecha} 22:00:00`);
+  const atrasado = dias !== null && dias > 2;
+  const visibles = todas ? r.copias : r.copias.slice(0, 10);
   const nombreDia = (f) => new Date(`${f}T12:00:00`).toLocaleDateString('es-UY', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   caja.innerHTML = `
     <div class="${atrasado ? 'mensaje error' : 'mensaje ok'}" style="margin:12px 0">${atrasado
       ? `La última copia es del ${fecha(r.copias[0].fecha)} (hace ${dias} días). Avisale a quien te ayuda con el sistema.`
       : `Última copia: <strong>${esc(nombreDia(r.copias[0].fecha))}</strong>. Hay ${r.copias.length} ${r.copias.length === 1 ? 'copia guardada' : 'copias guardadas'}.`}</div>
     <div class="tabla-contenedor"><table>
-      <thead><tr><th>Semana del</th><th class="num">Tamaño</th><th></th></tr></thead>
+      <thead><tr><th>Copia del</th><th class="num">Tamaño</th><th></th></tr></thead>
       <tbody>${visibles.map((x) => `<tr class="fila-respaldo-auto">
         <td>${esc(nombreDia(x.fecha))}</td>
         <td class="num">${Math.max(1, Math.round(x.tamano / 1024))} KB</td>
@@ -2975,7 +2975,7 @@ async function cargarRespaldosAuto(vigente, todas = false) {
     zonaAuto.innerHTML = '';
     try {
       const blob = await window.backendLocal.descargarRespaldoAuto(b.dataset.bajarAuto);
-      guardarBlob(blob, `respaldo-retenciones-${(empresaSistemaActual.nombre || 'shi').toLowerCase()}-semana-${b.dataset.bajarAuto}.json`);
+      guardarBlob(blob, `respaldo-retenciones-${(empresaSistemaActual.nombre || 'shi').toLowerCase()}-copia-${b.dataset.bajarAuto}.json`);
       aviso('Copia descargada. Buscala en la carpeta Descargas.');
     } catch (e) { mostrarError(e); }
   }));

@@ -2339,8 +2339,8 @@
     return limpio;
   }
 
-  // ── Respaldo automático semanal ──
-  // Cada lunes Vercel guarda sola una copia de cada empresa en el repositorio de datos (api/respaldo-semanal.js),
+  // ── Respaldo automático diario ──
+  // Todos los días a las 22:00 Vercel guarda sola una copia de cada empresa en el repositorio de datos (api/respaldo-diario.js),
   // en <carpeta de la empresa>respaldos/AAAA-MM-DD.json. Acá se listan, se descargan o se recuperan.
   const carpetaRespaldosAuto = () => `${EMPRESAS_SISTEMA[empresaActual].prefijo}respaldos`;
 

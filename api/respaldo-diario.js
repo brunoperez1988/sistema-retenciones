@@ -1,8 +1,8 @@
-// Respaldo automático semanal (Vercel Cron, ver vercel.json → "crons").
-// Cada lunes de madrugada guarda en el repositorio de datos una copia de los datos de cada empresa:
+// Respaldo automático diario (Vercel Cron, ver vercel.json → "crons").
+// Todos los días a las 22:00 de Uruguay (01:00 UTC) guarda en el repositorio de datos una copia de los datos de cada empresa:
 //   SHI  → respaldos/AAAA-MM-DD.json
 //   AGLH → empresas/aglh/respaldos/AAAA-MM-DD.json
-// La fecha es la del lunes de esa semana (hora de Uruguay). Si la copia de la semana ya existe no se repite,
+// La fecha es la del día en hora de Uruguay. Si la copia de ese día ya existe no se repite,
 // así que llamarla de más no hace nada malo. Las copias se descargan o recuperan desde la solapa Respaldo.
 //
 // Usa GITHUB_TOKEN y DATA_REPO, las mismas variables de la pasarela (middleware.js).
@@ -15,12 +15,9 @@ const EMPRESAS = [
 
 const cabeceras = (token) => ({ Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'sistema-retenciones', Accept: 'application/vnd.github+json' });
 
-// Lunes de la semana actual, en hora de Uruguay (UTC−3, sin horario de verano).
-export function lunesDeLaSemana(ahora = new Date()) {
-  const uy = new Date(ahora.getTime() - 3 * 3600 * 1000);
-  const dia = (uy.getUTCDay() + 6) % 7; // 0 = lunes
-  uy.setUTCDate(uy.getUTCDate() - dia);
-  return uy.toISOString().slice(0, 10);
+// Fecha de hoy en hora de Uruguay (UTC−3, sin horario de verano). El cron corre a las 01:00 UTC = 22:00 en Uruguay.
+export function fechaDeHoyUruguay(ahora = new Date()) {
+  return new Date(ahora.getTime() - 3 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
 function aBase64(texto) {
@@ -46,7 +43,7 @@ export async function respaldarEmpresa(empresa, { token, repo, fecha, fetch: f =
 
   const p = await f(base + destino, {
     method: 'PUT', headers: { ...cabeceras(token), 'content-type': 'application/json' },
-    body: JSON.stringify({ message: `Respaldo automático ${empresa.nombre} semana del ${fecha}`, content: aBase64(JSON.stringify(copia, null, 1)) }),
+    body: JSON.stringify({ message: `Respaldo automático ${empresa.nombre} del ${fecha}`, content: aBase64(JSON.stringify(copia, null, 1)) }),
   });
   if (p.status === 422) return { empresa: empresa.nombre, estado: 'ya estaba', archivo: destino }; // otra llamada la creó recién
   if (!p.ok) throw new Error(`${empresa.nombre}: GitHub respondió ${p.status} al guardar la copia.`);
@@ -61,7 +58,7 @@ export async function GET(req) {
   const token = process.env.GITHUB_TOKEN;
   if (!token) return Response.json({ error: 'Falta GITHUB_TOKEN en Vercel.' }, { status: 503 });
   const repo = process.env.DATA_REPO || 'brunoperez1988/sistema-retenciones-datos';
-  const fecha = lunesDeLaSemana();
+  const fecha = fechaDeHoyUruguay();
   const resultados = [];
   let fallo = false;
   for (const empresa of EMPRESAS) {

@@ -6,8 +6,8 @@
   "outputDirectory": "dist",
   "crons": [
     {
-      "path": "/api/respaldo-semanal",
-      "schedule": "0 6 * * 1"
+      "path": "/api/respaldo-diario",
+      "schedule": "0 1 * * *"
     }
   ]
 }
