@@ -219,11 +219,13 @@
   // Mientras no se asignó ningún perfil, todos ven todo (como antes). Quien tiene la clave de administrador ve todo.
   const PERFILES = ['admin', 'retenciones', 'descuentos', 'pagos'];
   const claveUsuario = (u) => String(u || '').trim().toLowerCase();
-  function perfilDe(e, usuario, esAdmin) {
+  // Un usuario puede tener varios perfiles: se guarda un texto si es uno solo (como antes) o una lista si son varios.
+  const comoLista = (v) => (Array.isArray(v) ? v : v ? [v] : []).filter((x) => PERFILES.includes(x));
+  function perfilesDe(e, usuario, esAdmin) {
     const asignados = e.perfiles || {};
-    if (esAdmin) return 'admin';
-    if (!Object.keys(asignados).length) return 'admin';
-    return asignados[claveUsuario(usuario)] || null;
+    if (esAdmin) return ['admin'];
+    if (!Object.keys(asignados).length) return ['admin'];
+    return comoLista(asignados[claveUsuario(usuario)]);
   }
   async function permisos() {
     await iniciar();
@@ -231,7 +233,11 @@
     const conClave = !cfg || !cfg.hash ? true : Boolean((await leerPruebaAdmin()) && (await leerPruebaAdmin()).hash === cfg.hash);
     return {
       configurado: Boolean(cfg && cfg.hash), admin: conClave,
-      usuario: usuarioActual, perfil: perfilDe(estado, usuarioActual, Boolean(cfg && cfg.hash) && conClave),
+      usuario: usuarioActual, ...(() => {
+        const perfiles = perfilesDe(estado, usuarioActual, Boolean(cfg && cfg.hash) && conClave);
+        // "perfil" queda por compatibilidad: el principal (Admin si lo tiene), o null si no tiene ninguno.
+        return { perfiles, perfil: perfiles.includes('admin') ? 'admin' : perfiles[0] || null };
+      })(),
       perfilesActivos: Object.keys(estado.perfiles || {}).length > 0,
     };
   }
@@ -242,7 +248,7 @@
     const nombres = new Map();
     for (const h of estado.historial || []) if (h.usuario && !nombres.has(claveUsuario(h.usuario))) nombres.set(claveUsuario(h.usuario), h.usuario.trim());
     for (const k of Object.keys(asignados)) if (!nombres.has(k)) nombres.set(k, k);
-    return [...nombres].map(([k, nombre]) => ({ usuario: nombre, perfil: asignados[k] || null }))
+    return [...nombres].map(([k, nombre]) => ({ usuario: nombre, perfiles: comoLista(asignados[k]), perfil: comoLista(asignados[k])[0] || null }))
       .sort((a, b) => a.usuario.localeCompare(b.usuario, 'es'));
   }
   async function asignarPerfil(datos) {
@@ -252,21 +258,24 @@
     const k = claveUsuario(datos.usuario);
     if (!k) throw new ErrorValidacion('Escribí el nombre de usuario.');
     if (k.length > 60) throw new ErrorValidacion('El nombre de usuario es muy largo.');
-    const perfil = datos.perfil || null;
-    if (perfil && !PERFILES.includes(perfil)) throw new ErrorValidacion('Elegí un perfil de la lista.');
+    const pedidos = Array.isArray(datos.perfiles) ? datos.perfiles : datos.perfil ? [datos.perfil] : [];
+    if (pedidos.some((x) => !PERFILES.includes(x))) throw new ErrorValidacion('Elegí un perfil de la lista.');
+    const perfiles = PERFILES.filter((x) => pedidos.includes(x));
     const TXT = { admin: 'Admin', retenciones: 'Retenciones', descuentos: 'Descuento', pagos: 'Pago' };
-    registroPendiente = { accion: perfil ? 'Perfil asignado' : 'Perfil quitado', detalle: `${String(datos.usuario).trim()}${perfil ? ` · ${TXT[perfil]}` : ''}` };
+    registroPendiente = { accion: perfiles.length ? (perfiles.length > 1 ? 'Perfiles asignados' : 'Perfil asignado') : 'Perfil quitado', detalle: `${String(datos.usuario).trim()}${perfiles.length ? ` · ${perfiles.map((x) => TXT[x]).join(', ')}` : ''}` };
     await modificar((e) => {
       const p = { ...(e.perfiles || {}) };
-      if (perfil) p[k] = perfil; else delete p[k];
+      if (perfiles.length) p[k] = perfiles.length === 1 ? perfiles[0] : perfiles; else delete p[k];
       if (Object.keys(p).length) e.perfiles = p; else delete e.perfiles;
     });
     return usuariosPerfiles();
   }
   // Algunos reportes son solo de ciertos perfiles: el historial de cambios, solo del Admin.
+  async function tieneAlgunPerfil(perfiles) {
+    return (await permisos()).perfiles.some((x) => perfiles.includes(x));
+  }
   async function exigirPerfil(perfiles, mensaje) {
-    const p = await permisos();
-    if (!perfiles.includes(p.perfil)) throw new ErrorValidacion(mensaje, 403);
+    if (!(await tieneAlgunPerfil(perfiles))) throw new ErrorValidacion(mensaje, 403);
   }
   const SOLO_ADMIN_HISTORIAL = 'El historial de cambios lo ve solo el perfil Admin.';
   async function exigirAdmin(que) {
@@ -2117,8 +2126,7 @@
     const mes = periodo(datos && datos.periodo);
     if (!Array.isArray(datos.filas) || !datos.filas.length) throw new ErrorValidacion('El archivo no tiene descuentos para importar.');
     if (datos.filas.length > 3000) throw new ErrorValidacion('El archivo tiene demasiadas filas.');
-    const perfil = (await permisos()).perfil;
-    const puedeCrear = ['admin', 'retenciones'].includes(perfil);
+    const puedeCrear = await tieneAlgunPerfil(['admin', 'retenciones']);
     const quien = texto(datos.descontado_por || usuarioActual || 'Importación de descuentos', 'quién hizo el descuento', { max: 80 });
     const fechaDesc = fecha(datos.fecha || (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })());
     const plan = (e) => {
@@ -2814,10 +2822,10 @@
       await exigirAdmin(ruta.includes('empresas') ? 'agregar o borrar empresas' : 'agregar entidades');
     }
     // La planilla de Excel solo la importan los perfiles Admin y Retenciones.
-    if (metodo === 'POST' && ruta === '/api/importar-planilla' && !['admin', 'retenciones'].includes((await permisos()).perfil)) {
+    if (metodo === 'POST' && ruta === '/api/importar-planilla' && !(await tieneAlgunPerfil(['admin', 'retenciones']))) {
       throw new ErrorValidacion('Solo los perfiles Admin y Retenciones pueden importar la planilla de Excel.', 403);
     }
-    if (metodo === 'POST' && ruta === '/api/importar-descuentos' && !['admin', 'retenciones', 'descuentos'].includes((await permisos()).perfil)) {
+    if (metodo === 'POST' && ruta === '/api/importar-descuentos' && !(await tieneAlgunPerfil(['admin', 'retenciones', 'descuentos']))) {
       throw new ErrorValidacion('Solo los perfiles Admin, Retenciones y Descuento pueden importar descuentos.', 403);
     }
     if (metodo === 'POST' && ruta === '/api/importar' && !(await permisos()).admin) {

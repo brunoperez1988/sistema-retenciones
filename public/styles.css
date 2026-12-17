@@ -589,3 +589,9 @@ html[data-empresa="shi"] { --emp-actual: var(--emp-shi); }
 .emp-menu button[data-emp="aglh"] .emp-tilde { color: var(--emp-aglh); }
 .emp-menu button[data-emp="shi"] .emp-tilde { color: var(--emp-shi); }
 :root[data-tema="claro"] .emp-menu button[data-emp="aglh"] .emp-tilde, :root:not([data-tema]) .emp-menu button[data-emp="aglh"] .emp-tilde, :root[data-tema="rosado"] .emp-menu button[data-emp="aglh"] .emp-tilde { color: var(--verde-oscuro); }
+
+/* Varios perfiles por usuario */
+.casillas-perfiles { display: flex; flex-wrap: wrap; gap: 6px 16px; padding-top: 6px; }
+.casilla-perfil { display: inline-flex; align-items: center; gap: 6px; font-weight: 500 !important; cursor: pointer; }
+.casilla-perfil input, .tabla-perfiles input[type="checkbox"] { width: 18px; height: 18px; margin: 0; cursor: pointer; }
+.tabla-perfiles .centro { text-align: center; }

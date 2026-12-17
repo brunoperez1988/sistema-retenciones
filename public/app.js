@@ -311,19 +311,26 @@ const PERFILES = {
 };
 // Pestañas de Reportes que no ve cualquier perfil.
 const PESTANAS_REPORTES = { historial: ['admin'] };
+// Un usuario puede tener varios perfiles: ve la suma de las solapas de todos.
+function misPerfiles() {
+  if (!LOCAL) return ['admin'];
+  const p = permisosActuales;
+  if (Array.isArray(p.perfiles)) return p.perfiles;
+  if (p.perfil === undefined) return ['admin'];
+  return p.perfil ? [p.perfil] : [];
+}
+const tienePerfil = (...lista) => misPerfiles().some((x) => lista.includes(x));
 function puedeVerPestana(pestana) {
   if (!LOCAL) return true;
-  const p = permisosActuales.perfil === undefined ? 'admin' : permisosActuales.perfil;
-  return !PESTANAS_REPORTES[pestana] || PESTANAS_REPORTES[pestana].includes(p);
+  return !PESTANAS_REPORTES[pestana] || tienePerfil(...PESTANAS_REPORTES[pestana]);
 }
 function puedeVer(seccion) {
   if (!LOCAL || seccion === 'cuenta') return true;
-  const p = permisosActuales.perfil === undefined ? 'admin' : permisosActuales.perfil;
+  const mios = misPerfiles();
   // Respaldo (accesos, perfiles, copias, borrar todo) es solo del Admin; los demás tienen "Mi cuenta".
-  if (seccion === 'respaldo') return p === 'admin';
-  if (!p) return seccion === 'panel';
-  const lista = (PERFILES[p] || {}).secciones;
-  return !lista || lista.includes(seccion);
+  if (seccion === 'respaldo') return mios.includes('admin');
+  if (!mios.length) return seccion === 'panel';
+  return mios.some((p) => { const lista = (PERFILES[p] || {}).secciones; return !lista || lista.includes(seccion); });
 }
 
 const inicialEmpresa = (n) => esc(String(n || '?').slice(0, 1));
@@ -419,7 +426,7 @@ async function navegar() {
   $app.innerHTML = '<p class="cargando">Cargando…</p>';
   try {
     await vistas[seccion](new URLSearchParams(consulta), () => id === navegacionActual);
-    if (LOCAL && seccion === 'panel' && permisosActuales.perfil === null && id === navegacionActual) {
+    if (LOCAL && seccion === 'panel' && !misPerfiles().length && id === navegacionActual) {
       $app.insertAdjacentHTML('afterbegin', `<div class="mensaje error" style="margin-bottom:16px">Todavía no tenés un perfil asignado, por eso solo ves el Panel. Pedile al administrador que te asigne uno (tu usuario es <strong>${esc(permisosActuales.usuario || '')}</strong>).</div>`);
     }
   } catch (e) {
@@ -1310,7 +1317,7 @@ async function vistaRetenciones(_params, vigente) {
   if (filtrosRet.periodo === null) filtrosRet.periodo = cat.mes_trabajo;
   $app.innerHTML = `
     <div class="encabezado"><div><h1>Retenciones recibidas</h1><p>Órdenes judiciales y comerciales que llegan para descontar a los colaboradores.</p></div>
-      ${LOCAL && ['admin', 'retenciones'].includes(permisosActuales.perfil === undefined ? 'admin' : permisosActuales.perfil) ? '<button class="boton secundario" type="button" id="importar-planilla">Importar planilla de Excel</button>' : ''}</div>
+      ${LOCAL && tienePerfil('admin', 'retenciones') ? '<button class="boton secundario" type="button" id="importar-planilla">Importar planilla de Excel</button>' : ''}</div>
     <div class="apilado">
       <section class="tarjeta" id="tarjeta-form-ret">
         <h2 id="titulo-form-ret">Cargar retención</h2>
@@ -1686,7 +1693,7 @@ async function vistaDescuentos(params, vigente) {
 
   $app.innerHTML = `
     <div class="encabezado"><div><h1>Descuentos</h1><p>Lo que efectivamente se le descontó a cada colaborador. Nunca puede superar el total de la retención.</p></div>
-      ${LOCAL && ['admin', 'retenciones', 'descuentos'].includes(permisosActuales.perfil === undefined ? 'admin' : permisosActuales.perfil) ? '<button class="boton secundario" type="button" id="importar-descuentos">Importar descuentos de Excel</button>' : ''}</div>
+      ${LOCAL && tienePerfil('admin', 'retenciones', 'descuentos') ? '<button class="boton secundario" type="button" id="importar-descuentos">Importar descuentos de Excel</button>' : ''}</div>
     <div class="apilado">
       <section class="tarjeta">
         <h2>Registrar descuento · ${esc(nombreMes(mesDesc))}</h2>
@@ -2811,7 +2818,7 @@ async function vistaRespaldo(_params, vigente) {
     ${seccionCopiarEmpresa()}
     ${seccionPerfiles()}
     ${seccionContrasena()}
-    ${permisosActuales.perfil !== 'admin' ? '' : `<section class="tarjeta" id="sec-respaldo-auto" style="margin-bottom:20px">
+    ${!tienePerfil('admin') ? '' : `<section class="tarjeta" id="sec-respaldo-auto" style="margin-bottom:20px">
       <h2>Respaldo automático</h2>
       <p>Todos los lunes de madrugada se guarda <strong>sola</strong> una copia de los datos de SHI y de AGLH en GitHub. No tenés que hacer nada. Si alguna vez algo sale mal, desde acá podés descargar o recuperar la copia de una semana.</p>
       <div id="lista-respaldo-auto"><p class="nota">Buscando las copias…</p></div>
@@ -2864,7 +2871,7 @@ async function vistaRespaldo(_params, vigente) {
   conectarSeccionPerfiles();
   conectarSeccionAccesos(vigente);
   conectarSeccionCopiarEmpresa();
-  if (permisosActuales.perfil !== 'admin') return;
+  if (!tienePerfil('admin')) return;
 
   cargarRespaldosAuto(vigente);
   const zona = document.getElementById('zona-respaldo');
@@ -3214,13 +3221,14 @@ function seccionPerfiles() {
       <li><strong>Descuento:</strong> Descuentos.</li>
       <li><strong>Pago:</strong> Descuentos, Pagos y Reportes.</li>
     </ul>
+    <p>Podés marcar <strong>más de un perfil</strong> por usuario: ve las solapas de todos los que tenga marcados, sin necesidad de darle Admin.</p>
     <p class="nota">${p.perfilesActivos ? 'Quien no tenga perfil asignado solo ve el Panel.' : 'Mientras no asignes ningún perfil, todos ven todo, como hasta ahora.'} Quien tiene la clave de administrador siempre ve todo.</p>
     <div id="lista-perfiles"><p class="cargando">Cargando…</p></div>
     <form class="formulario" id="form-perfil-nuevo" novalidate>
       <div class="fila"><div class="campo"><label for="pf-usuario">Usuario</label><input id="pf-usuario" autocomplete="off" spellcheck="false" placeholder="Como lo escribe al entrar"></div>
-      <div class="campo"><label for="pf-perfil">Perfil</label><select id="pf-perfil">${Object.entries(PERFILES).map(([k, v]) => `<option value="${k}">${v.nombre}</option>`).join('')}</select></div></div>
+      <div class="campo"><span class="etiqueta-campo">Perfiles</span><div class="casillas-perfiles" id="pf-perfiles">${Object.entries(PERFILES).map(([k, v]) => `<label class="casilla-perfil"><input type="checkbox" value="${k}"> ${v.nombre}</label>`).join('')}</div></div></div>
       <div class="zona-mensaje"></div>
-      <div class="acciones"><button class="boton secundario" type="submit">Asignar perfil</button></div>
+      <div class="acciones"><button class="boton secundario" type="submit">Asignar perfiles</button></div>
     </form>
   </section>`;
 }
@@ -3229,7 +3237,7 @@ function seccionPerfiles() {
 function seccionCopiarEmpresa() {
   const e = empresaSistemaActual;
   const otras = e.disponibles.filter((x) => x.id !== e.id);
-  if (!otras.length || permisosActuales.perfil !== 'admin') return '';
+  if (!otras.length || !tienePerfil('admin')) return '';
   return `<section class="tarjeta" id="sec-copiar-empresa"><h2>Copiar datos de otra empresa</h2>
     <p>Trae a <strong>${esc(e.nombre)}</strong> las <strong>empresas, colaboradores y entidades</strong> de la otra empresa. No copia retenciones, descuentos ni pagos, y no repite lo que ya está cargado (podés usarlo de nuevo más adelante para sumar lo nuevo).</p>
     <div class="acciones">${otras.map((x) => `<button type="button" class="boton secundario" data-copiar-de="${esc(x.id)}">Copiar de ${esc(x.nombre)}</button>`).join('')}</div>
@@ -3323,13 +3331,17 @@ function conectarSeccionAccesos(vigente) {
 function conectarSeccionPerfiles() {
   const lista = document.getElementById('lista-perfiles');
   if (!lista) return;
-  const opciones = (actual) => `<option value=""${actual ? '' : ' selected'}>Sin perfil</option>${Object.entries(PERFILES).map(([k, v]) => `<option value="${k}"${k === actual ? ' selected' : ''}>${v.nombre}</option>`).join('')}`;
+  const nombres = (ps) => ps.map((k) => PERFILES[k].nombre).join(', ');
+  const listo = (usuario, ps) => (ps.length ? `Listo: ${usuario} quedó con ${ps.length > 1 ? 'los perfiles' : 'el perfil'} ${nombres(ps)}.` : `Listo: ${usuario} quedó sin perfil.`);
   const pintar = (usuarios) => {
-    lista.innerHTML = usuarios.length ? `<div class="tabla-contenedor"><table class="mini"><thead><tr><th>Usuario</th><th>Perfil</th></tr></thead><tbody>
-      ${usuarios.map((u) => `<tr><td>${esc(u.usuario)}</td><td><select data-perfil-de="${esc(u.usuario)}" aria-label="Perfil de ${esc(u.usuario)}">${opciones(u.perfil)}</select></td></tr>`).join('')}
+    const claves = Object.keys(PERFILES);
+    lista.innerHTML = usuarios.length ? `<div class="tabla-contenedor"><table class="mini tabla-perfiles"><thead><tr><th>Usuario</th>${claves.map((k) => `<th class="centro">${PERFILES[k].nombre}</th>`).join('')}</tr></thead><tbody>
+      ${usuarios.map((u) => { const ps = u.perfiles || (u.perfil ? [u.perfil] : []); return `<tr data-perfiles-de="${esc(u.usuario)}"><td>${esc(u.usuario)}${ps.length ? '' : ' <span class="nota">(sin perfil)</span>'}</td>${claves.map((k) => `<td class="centro"><input type="checkbox" value="${k}"${ps.includes(k) ? ' checked' : ''} aria-label="${PERFILES[k].nombre} para ${esc(u.usuario)}"></td>`).join('')}</tr>`; }).join('')}
       </tbody></table></div>` : '<p class="vacio">Todavía no hay usuarios. Escribí el nombre abajo.</p>';
-    lista.querySelectorAll('[data-perfil-de]').forEach((sel) => sel.addEventListener('change', async () => {
-      try { await window.backendLocal.asignarPerfil({ usuario: sel.dataset.perfilDe, perfil: sel.value || null }); aviso(sel.value ? `Listo: ${sel.dataset.perfilDe} quedó con el perfil ${PERFILES[sel.value].nombre}.` : `Listo: ${sel.dataset.perfilDe} quedó sin perfil.`); navegar(); }
+    lista.querySelectorAll('[data-perfiles-de]').forEach((fila) => fila.addEventListener('change', async () => {
+      const usuario = fila.dataset.perfilesDe;
+      const ps = [...fila.querySelectorAll('input:checked')].map((c) => c.value);
+      try { await window.backendLocal.asignarPerfil({ usuario, perfiles: ps }); aviso(listo(usuario, ps)); navegar(); }
       catch (e) { aviso(e instanceof window.backendLocal.ErrorValidacion ? e.message : MENSAJE_FALLA); navegar(); }
     }));
   };
@@ -3339,8 +3351,9 @@ function conectarSeccionPerfiles() {
     ev.preventDefault();
     const zona = f.querySelector('.zona-mensaje');
     const usuario = f.querySelector('#pf-usuario').value.trim();
-    const perfil = f.querySelector('#pf-perfil').value;
-    try { await window.backendLocal.asignarPerfil({ usuario, perfil }); aviso(`Listo: ${usuario} quedó con el perfil ${PERFILES[perfil].nombre}.`); navegar(); }
+    const ps = [...f.querySelectorAll('#pf-perfiles input:checked')].map((c) => c.value);
+    if (!ps.length) { zona.innerHTML = '<div class="mensaje error">Marcá al menos un perfil.</div>'; return; }
+    try { await window.backendLocal.asignarPerfil({ usuario, perfiles: ps }); aviso(listo(usuario, ps)); navegar(); }
     catch (e) { zona.innerHTML = `<div class="mensaje error">${esc(e instanceof window.backendLocal.ErrorValidacion ? e.message : MENSAJE_FALLA)}</div>`; }
   });
 }
