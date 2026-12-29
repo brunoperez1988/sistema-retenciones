@@ -10,7 +10,7 @@
  * Los importes se guardan en centésimos (enteros).
  */
 (function () {
-  const TIPOS_DESCUENTO = ['1Q', '2Q', 'Egresos', 'Ajustes', 'Licencias'];
+  const TIPOS_DESCUENTO = ['1Q', '2Q', 'Egresos', 'Ajustes', 'Licencias', 'Aguinaldo'];
   const NOMBRE_BD = 'sistema-retenciones';
   const ALMACEN = 'datos';
   const VERSION_DATOS = 1;
@@ -2108,7 +2108,8 @@
     if (/^egresos?$/.test(s)) return 'Egresos';
     if (/^ajustes?( \/ otra)?$/.test(s)) return 'Ajustes';
     if (/^licencias?$/.test(s)) return 'Licencias';
-    throw new ErrorValidacion(t ? `el tipo "${t}" no es válido (1Q, 2Q, Egresos, Ajustes o Licencias)` : 'falta el tipo (1Q, 2Q, Egresos…)');
+    if (/^aguinaldos?$/.test(s)) return 'Aguinaldo';
+    throw new ErrorValidacion(t ? `el tipo "${t}" no es válido (1Q, 2Q, Egresos, Ajustes, Licencias o Aguinaldo)` : 'falta el tipo (1Q, 2Q, Egresos…)');
   }
   function leerPesos(v, campo) {
     if (v == null || v === '') return null;
