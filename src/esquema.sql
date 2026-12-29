@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS descuentos (
   id             INTEGER PRIMARY KEY,
   retencion_id   INTEGER NOT NULL REFERENCES retenciones(id) ON DELETE RESTRICT,
   importe        INTEGER NOT NULL CHECK (importe > 0),
-  tipo           TEXT NOT NULL CHECK (tipo IN ('1Q', '2Q', 'Egresos', 'Ajustes', 'Licencias')),
+  tipo           TEXT NOT NULL CHECK (tipo IN ('1Q', '2Q', 'Egresos', 'Ajustes', 'Licencias', 'Aguinaldo')),
   empresa_id     INTEGER NOT NULL REFERENCES empresas(id) ON DELETE RESTRICT,
   descontado_por TEXT NOT NULL CHECK (length(trim(descontado_por)) > 0),
   fecha          TEXT NOT NULL CHECK (fecha GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]'),
